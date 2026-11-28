@@ -146,7 +146,7 @@ def albedo_loss(albedo_gaussians : GaussianModel, viewpoint : Camera, depth_weig
     # integrate extension 3
     if gaussian_average and target_albedo is not None:
         current_rgb = torch.sigmoid(albedo_gaussians._features_dc)[:, 0, :]
-        loss += 0.1 * torch.abs(current_rgb - target_albedo).mean()
+        loss += 0.5 * torch.abs(current_rgb - target_albedo).mean()
 
     # depth regularization
     Ll1depth_pure = 0.0
@@ -281,7 +281,7 @@ def training_loop(scene : Scene, iterations : int, dataset : ModelParams, opt : 
 
         if gaussian_average and (target_albedo is None or target_albedo.shape[0] != albedo_gaussians.get_xyz.shape[0] or iteration % 100 == 0):
             with torch.no_grad():
-                target_albedo = compute_gaussian_albedo_targets(albedo_gaussians, scene.getTrainCameras())
+                target_albedo = compute_gaussian_albedo_targets(albedo_gaussians, scene.getTrainCameras(), pipe)
 
         if residual_gaussians is not None:
             lambda_col = 0.3 if iteration < 3000 else 0.1
