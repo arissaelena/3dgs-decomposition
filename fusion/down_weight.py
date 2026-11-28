@@ -8,7 +8,6 @@ sys.path.insert(0, os.path.join(root, "intr_decomp_3dgs"))
 
 import torch
 import lpips
-import numpy as np
 from intr_decomp_3dgs.scene import Camera, Scene, GaussianModel
 from intr_decomp_3dgs.gaussian_renderer import render
 from intr_decomp_3dgs.arguments import PipelineParams
@@ -16,6 +15,7 @@ from intr_decomp_3dgs.utils.graphics_utils import fov2focal
 
 _DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 _LPIPS_FN = lpips.LPIPS(net="vgg", spatial=True).to(_DEVICE).eval()
+_LPIPS_FN.requires_grad_(False)
 
 @torch.no_grad()
 def generate_confidence_maps(vp: Camera, scene: Scene, albedo_gaussians: GaussianModel, pipe: PipelineParams, background: torch.Tensor) -> torch.Tensor:
