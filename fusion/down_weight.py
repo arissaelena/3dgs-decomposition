@@ -18,7 +18,7 @@ _LPIPS_FN = lpips.LPIPS(net="vgg", spatial=True).to(_DEVICE).eval()
 _LPIPS_FN.requires_grad_(False)
 
 @torch.no_grad()
-def generate_confidence_maps(vp: Camera, scene: Scene, albedo_gaussians: GaussianModel, pipe: PipelineParams, background: torch.Tensor) -> torch.Tensor:
+def generate_confidence_maps(vp: Camera, scene: Scene, albedo_gaussians: GaussianModel, pipe: PipelineParams, background: torch.Tensor, clamp_albedo: bool) -> torch.Tensor:
     # take scene (for all the cameras), and the camera/viewpoint
     # get cameras within certain distance
     # warp them to origina;
@@ -26,6 +26,8 @@ def generate_confidence_maps(vp: Camera, scene: Scene, albedo_gaussians: Gaussia
 
     vp_depth = get_depth(vp, albedo_gaussians, pipe, background)
     vp_albedo = vp.gt_albedo.to(_DEVICE)
+    if clamp_albedo:  
+        vp_albedo = torch.clamp(vp_albedo, 0.0, 1.0)
     _, h, w = vp_albedo.shape
 
     nearby_cams = get_nearby_cams(vp, scene) 
@@ -37,7 +39,10 @@ def generate_confidence_maps(vp: Camera, scene: Scene, albedo_gaussians: Gaussia
 
     for cam in nearby_cams:
         depths_tgt_lst.append(get_depth(cam, albedo_gaussians, pipe, background))
-        albedos_tgt_lst.append(cam.gt_albedo.to(device=vp_albedo.device, dtype=vp_albedo.dtype))
+        cam_albedo = cam.gt_albedo.to(device=vp_albedo.device, dtype=vp_albedo.dtype)
+        if clamp_albedo:
+            cam_albedo = torch.clamp(cam_albedo, 0.0, 1.0)
+        albedos_tgt_lst.append(cam_albedo)
 
     depths_tgt = torch.stack(depths_tgt_lst, dim=0)
     albedos_tgt = torch.stack(albedos_tgt_lst, dim=0)
@@ -49,7 +54,7 @@ def generate_confidence_maps(vp: Camera, scene: Scene, albedo_gaussians: Gaussia
     return conf_map
 
 
-def get_nearby_cams(vp: Camera, scene: Scene, rad_ratio: float = 0.25, min_angle: float = 0.5, max_cams: int = 5) -> list[Camera]:
+def get_nearby_cams(vp: Camera, scene: Scene, rad_ratio: float = 0.75, min_angle: float = 0.5, max_cams: int = 5) -> list[Camera]:
     # return up to max_cams nearby cams within rad_ratio*cameras radius of the vp with cos angle max 0.5
     # distance were allowing from center of vp
     max_dist = rad_ratio * scene.cameras_extent
@@ -80,7 +85,8 @@ def get_nearby_cams(vp: Camera, scene: Scene, rad_ratio: float = 0.25, min_angle
 
 def get_depth(vp: Camera, gaussians: GaussianModel, pipe: PipelineParams, bg_color: torch.Tensor) -> torch.Tensor:
     out = render(vp, gaussians, pipe, bg_color)
-    depth_map: torch.Tensor = out["depth"] # (1, H, W)
+    inv_depth: torch.Tensor = out["depth"] # (1, H, W)
+    depth_map = torch.where(inv_depth > 1e-6, 1.0 / inv_depth.clamp(min=1e-6), torch.zeros_like(inv_depth))
     return depth_map
 
 
@@ -211,11 +217,11 @@ def get_conf_map(vp_albedo: torch.Tensor, warped_views: torch.Tensor, masks: tor
 
     # lpips
     warped_temp = torch.where(masks_b.unsqueeze(1), warped_f, vp_large)
-    lpips = _LPIPS_FN(warped_temp, vp_large, normalize=True).squeeze(1)
+    lpips_map = _LPIPS_FN(warped_temp, vp_large, normalize=True).squeeze(1)
 
     # error to conf 
     conf_mae = torch.exp(-a_mae * mae)
-    conf_lpips = torch.exp(-a_lpips * lpips)
+    conf_lpips = torch.exp(-a_lpips * lpips_map)
     conf_per_view = w * conf_mae + (1.0 - w) * conf_lpips
 
     # don't want to assign values to pixels that don't appear twice

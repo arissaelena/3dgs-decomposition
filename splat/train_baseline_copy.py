@@ -118,7 +118,7 @@ def init_residual(albedo_gaussians : GaussianModel, shading_gaussians : Gaussian
     return residual_gaussians
 
 
-def albedo_loss(albedo_gaussians : GaussianModel, viewpoint : Camera, depth_weight : float, pipe : PipelineParams, background : torch.Tensor, lambda_dssim : float, clamp_albedo : bool = True, use_weight_map: bool = False, gaussian_average=False, target_albedo=None, scene: Scene | None = None):
+def albedo_loss(albedo_gaussians : GaussianModel, viewpoint : Camera, depth_weight : float, pipe : PipelineParams, background : torch.Tensor, lambda_dssim : float, clamp_albedo : bool = True, use_weight_map: bool = False, gaussian_average=False, target_albedo=None, scene: Scene | None = None, iteration: int = 0):
     render_pkg = render(viewpoint, albedo_gaussians, pipe, background)
     image, viewspace_point_tensor, visibility_filter, radii = render_pkg["render"], render_pkg["viewspace_points"], render_pkg["visibility_filter"], render_pkg["radii"]
 
@@ -129,8 +129,8 @@ def albedo_loss(albedo_gaussians : GaussianModel, viewpoint : Camera, depth_weig
     # for extension 2, if we warp predicted albedos via depth and calculate a confidence weight map based on 
     # when pixels disagree, we can use the weight map to down weight pixels where the views disagree
 
-    if use_weight_map and scene:
-        weight_map = e2.generate_confidence_maps(viewpoint, scene, albedo_gaussians, pipe, background)
+    if use_weight_map and scene and iteration >= 1500:  # [CHANGED] added warm-up so depth converges before reprojecting
+        weight_map = e2.generate_confidence_maps(viewpoint, scene, albedo_gaussians, pipe, background, clamp_albedo=clamp_albedo)
         Ll1 = (torch.abs(image - gt_image) * weight_map).mean()
     elif use_weight_map and not scene:
         print("Pass scene to get a weight map")
@@ -290,10 +290,7 @@ def training_loop(scene : Scene, iterations : int, dataset : ModelParams, opt : 
             lambda_col = 0.3 if iteration < 3000 else 0.1
             loss, Ll1, depth_loss, viewspace_point_tensor, visibility_filter, radii = shading_loss(albedo_gaussians, shading_gaussians, viewpoint_cam, depth_l1_weight(iteration), pipe, bg, opt.lambda_dssim, lambda_col)
         else:
-            if down_weight:
-                loss, Ll1, depth_loss, viewspace_point_tensor, visibility_filter, radii = albedo_loss(albedo_gaussians, viewpoint_cam, depth_l1_weight(iteration), pipe, bg, opt.lambda_dssim, gaussian_average=gaussian_average, target_albedo=target_albedo, use_weight_map=down_weight, scene=scene)
-            else:
-                loss, Ll1, depth_loss, viewspace_point_tensor, visibility_filter, radii = albedo_loss(albedo_gaussians, viewpoint_cam, depth_l1_weight(iteration), pipe, bg, opt.lambda_dssim, gaussian_average=gaussian_average, target_albedo=target_albedo, use_weight_map=down_weight)
+            loss, Ll1, depth_loss, viewspace_point_tensor, visibility_filter, radii = albedo_loss(albedo_gaussians, viewpoint_cam, depth_l1_weight(iteration), pipe, bg, opt.lambda_dssim, clamp_albedo=dataset.clamp_albedo, gaussian_average=gaussian_average, target_albedo=target_albedo, use_weight_map=down_weight, scene=scene if down_weight else None, iteration=iteration)
 
         loss.backward()
 
@@ -384,7 +381,7 @@ def training(dataset : ModelParams, opt : OptimizationParams, pipe : PipelinePar
         viewer_thd = Thread(target=viewer.run, daemon=True)
         viewer_thd.start()
     
-    training_loop(scene, opt.albedo_iterations, dataset, opt, pipe, testing_iterations, saving_iterations, gaussians_list=[albedo_gaussians], tb_writer=tb_writer, gaussian_average=gaussian_average)
+    training_loop(scene, opt.albedo_iterations, dataset, opt, pipe, testing_iterations, saving_iterations, gaussians_list=[albedo_gaussians], tb_writer=tb_writer, gaussian_average=gaussian_average, down_weight=down_weight)
     albedo_gaussians.freeze_params()
     albedo_gaussians.optimizer = None
 
@@ -409,8 +406,7 @@ def training(dataset : ModelParams, opt : OptimizationParams, pipe : PipelinePar
         viewer.set_residual_gaussians(residual_gaussians)
             
     scene.gaussians = residual_gaussians
-    training_loop(scene, opt.residual_iterations, dataset, opt, pipe, testing_iterations, saving_iterations, gaussians_list=[albedo_gaussians, shading_gaussians, residual_gaussians], tb_writer=tb_writer, down_weight=down_weight)
-
+    training_loop(scene, opt.residual_iterations, dataset, opt, pipe, testing_iterations, saving_iterations, gaussians_list=[albedo_gaussians, shading_gaussians, residual_gaussians], tb_writer=tb_writer)
 
 def prepare_output_and_logger(args):    
     if not args.model_path:
