@@ -10,9 +10,9 @@ def marigold_predict(image_paths: list[str]) -> tuple[list[np.ndarray], list[np.
         "prs-eth/marigold-iid-lighting-v1-1", variant="fp16", dtype=torch.bfloat16
         ).to("cuda")
     
-    albedos: list[np.ndrray[np.uint8]] = []
-    diffuse_shading: list[np.ndrray[np.uint8]] = []
-    residuals: list[np.ndrray[np.uint8]] = []
+    albedos: list[np.ndarray[np.uint8]] = []
+    diffuse_shading: list[np.ndarray[np.uint8]] = []
+    residuals: list[np.ndarray[np.uint8]] = []
 
     for path in image_paths:
         image = diffusers.utils.load_image(path)

@@ -18,7 +18,7 @@ def project_gaussians_to_camera(gaussians_xyz, camera):
     pos_2d = torch.cat([gaussians_xyz, torch.ones((len(gaussians_xyz), 1)).to("cuda")], dim=1) @ camera.full_proj_transform 
     ndc_pos = pos_2d[:, :2] / pos_2d[:, 3:4]
     u = (ndc_pos[:, 0] + 1) * 0.5 * camera.image_width
-    v = (ndc_pos[:, 1] + 1) * 0.5 * camera.image_height
+    v = (1 - ndc_pos[:, 1]) * 0.5 * camera.image_height
 
     z = (torch.cat([gaussians_xyz, torch.ones((len(gaussians_xyz), 1)).to("cuda")], dim=1) @ camera.world_view_transform)[..., 2]
 
