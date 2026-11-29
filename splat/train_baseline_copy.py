@@ -129,8 +129,8 @@ def albedo_loss(albedo_gaussians : GaussianModel, viewpoint : Camera, depth_weig
     # for extension 2, if we warp predicted albedos via depth and calculate a confidence weight map based on 
     # when pixels disagree, we can use the weight map to down weight pixels where the views disagree
 
-    if use_weight_map and scene and iteration >= 1500:  # [CHANGED] added warm-up so depth converges before reprojecting
-        weight_map = e2.generate_confidence_maps(viewpoint, scene, albedo_gaussians, pipe, background, clamp_albedo=clamp_albedo)
+    if use_weight_map and scene and iteration >= 1500:
+        weight_map = e2.get_cached_confidence_map(viewpoint, scene, albedo_gaussians, pipe, background, clamp_albedo=clamp_albedo, iteration=iteration)
         Ll1 = (torch.abs(image - gt_image) * weight_map).mean()
     elif use_weight_map and not scene:
         print("Pass scene to get a weight map")

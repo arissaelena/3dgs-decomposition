@@ -16,82 +16,101 @@ from intr_decomp_3dgs.utils.graphics_utils import fov2focal
 _DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 _LPIPS_FN = lpips.LPIPS(net="vgg", spatial=True).to(_DEVICE).eval()
 _LPIPS_FN.requires_grad_(False)
+_CONF_CACHE: dict[str, torch.Tensor] = {}  
+_CACHE_KEY: tuple[int, int, int] | None = None 
 
 @torch.no_grad()
-def generate_confidence_maps(vp: Camera, scene: Scene, albedo_gaussians: GaussianModel, pipe: PipelineParams, background: torch.Tensor, clamp_albedo: bool) -> torch.Tensor:
+def generate_confidence_maps(scene: Scene, albedo_gaussians: GaussianModel, pipe: PipelineParams, background: torch.Tensor, clamp_albedo: bool) -> dict[str, torch.Tensor]:
+    # generates ALL maps at once
     # take scene (for all the cameras), and the camera/viewpoint
     # get cameras within certain distance
     # warp them to origina;
     # find differences between them
 
-    vp_depth = get_depth(vp, albedo_gaussians, pipe, background)
-    vp_albedo = vp.gt_albedo.to(_DEVICE)
-    if clamp_albedo:  
-        vp_albedo = torch.clamp(vp_albedo, 0.0, 1.0)
-    _, h, w = vp_albedo.shape
+    train_cams = scene.getTrainCameras()
+    if not train_cams:
+        return {}
 
-    nearby_cams = get_nearby_cams(vp, scene) 
-    if not nearby_cams:
-        return torch.ones((1, h, w), device=vp_albedo.device, dtype=vp_albedo.dtype)
-
-    depths_tgt_lst = []
-    albedos_tgt_lst = []
-
-    for cam in nearby_cams:
-        depths_tgt_lst.append(get_depth(cam, albedo_gaussians, pipe, background))
-        cam_albedo = cam.gt_albedo.to(device=vp_albedo.device, dtype=vp_albedo.dtype)
+    # we dont need to rerender for each camera averytime it comes up
+    # deduplicate work for cameras in multiple others' orbit
+    depth_cache: dict[str, torch.Tensor] = {}
+    for cam in train_cams:
+        out = render(cam, albedo_gaussians, pipe, background)
+        inv_depth: torch.Tensor = out["depth"].squeeze(0)
+        depth_cache[cam.image_name] = torch.where(
+            inv_depth > 1e-6, 1.0 / inv_depth.clamp(min=1e-6), torch.zeros_like(inv_depth)
+        )
+    # same for albedo
+    albedo_cache: dict[str, torch.Tensor] = {}
+    for cam in train_cams:
+        alb = cam.gt_albedo.to(device=_DEVICE, dtype=torch.float16, non_blocking=True)
         if clamp_albedo:
-            cam_albedo = torch.clamp(cam_albedo, 0.0, 1.0)
-        albedos_tgt_lst.append(cam_albedo)
+            alb = torch.clamp(alb, 0.0, 1.0)
+        albedo_cache[cam.image_name] = alb
 
-    depths_tgt = torch.stack(depths_tgt_lst, dim=0)
-    albedos_tgt = torch.stack(albedos_tgt_lst, dim=0)
+    nearby_map = get_all_nearby_cams(train_cams, scene.cameras_extent)
 
-    wnv, wnm = reproject_views(vp, nearby_cams, vp_depth, depths_tgt, albedos_tgt)
+    uv_cache = {} # cache grids for speedup
 
-    conf_map = get_conf_map(vp_albedo, wnv, wnm)
+    conf_maps  = {}
+    for vp in train_cams:
+        vp_albedo=  albedo_cache[vp.image_name].float()
+        out_dtype = vp.gt_albedo.dtype
+        vp_depth = depth_cache[vp.image_name]
 
-    return conf_map
+        _, h, w = vp_albedo.shape
+        nearby_cams = nearby_map[vp.image_name]
+        if not nearby_cams:
+            conf_maps[vp.image_name] = torch.ones((1, h, w), device=vp_albedo.device, dtype=vp_albedo.dtype)
+            continue
+
+        # reuse the grid since its the same for images with same res
+        if (h, w) not in uv_cache:
+            uv_cache[(h, w)] = torch.meshgrid(torch.arange(h, device=_DEVICE, dtype=torch.float32) + 0.5, torch.arange(w, device=_DEVICE, dtype=torch.float32) + 0.5, indexing="ij")
+
+        depths_tgt = torch.stack([depth_cache[c.image_name] for c in nearby_cams], dim=0)
+        albedos_tgt = torch.stack([albedo_cache[c.image_name] for c in nearby_cams], dim=0).float()
+
+        wnv, wnm = reproject_views(vp, nearby_cams, vp_depth, depths_tgt, albedos_tgt, uv_grid=uv_cache[(h, w)])
+        conf_maps[vp.image_name] = get_conf_map(vp_albedo, wnv, wnm).to(device=_DEVICE, dtype=out_dtype)
+
+    # clear space
+    del depth_cache, albedo_cache, uv_cache
+    if _DEVICE.type == "cuda":
+        torch.cuda.empty_cache()
+
+    return conf_maps
 
 
-def get_nearby_cams(vp: Camera, scene: Scene, rad_ratio: float = 0.75, min_angle: float = 0.5, max_cams: int = 5) -> list[Camera]:
+def get_all_nearby_cams(cams: list[Camera], cameras_extent: float, rad_ratio: float = 0.75, min_angle: float = 0.5, max_cams: int = 5) -> dict[str, list[Camera]]:
     # return up to max_cams nearby cams within rad_ratio*cameras radius of the vp with cos angle max 0.5
     # distance were allowing from center of vp
-    max_dist = rad_ratio * scene.cameras_extent
-    vp_pos = vp.camera_center
+    max_dist = rad_ratio * cameras_extent
 
+    centers = torch.stack([c.camera_center.to(_DEVICE) for c in cams], dim=0)
     # forward axis in world space to compare the directopn cameras are looking
-    vp_fwd = torch.nn.functional.normalize(vp.world_view_transform[:3, 2], dim=0)
+    fwds = torch.nn.functional.normalize(torch.stack([c.world_view_transform[:3, 2].to(_DEVICE) for c in cams], dim=0), dim=-1)
 
-    candidates: list[tuple[float, Camera]] =[]
-
-    for cam in scene.getTrainCameras():
-        if cam is vp or cam.image_name == vp.image_name:
+    # all pairs of distances and angles at once - not duplicated per call
+    dists = torch.cdist(centers, centers)
+    cos_angles = fwds @ fwds.T
+    valid = (dists > 1e-5) & (dists <= max_dist) & (cos_angles >= min_angle)
+    
+    nearby_map = {}
+    for i, cam in enumerate(cams):
+        valid_idx = torch.nonzero(valid[i], as_tuple=True)[0]
+        if valid_idx.numel() == 0:
+            nearby_map[cam.image_name] = []
             continue
-        dist = float(torch.norm(cam.camera_center - vp_pos))
-        if dist < 1e-5 or dist > max_dist:
-            continue
+        order = torch.argsort(dists[i, valid_idx])[:max_cams]
+        nearby_map[cam.image_name] = [cams[int(j)] for j in valid_idx[order]]
 
-        cam_fwd = torch.nn.functional.normalize(cam.world_view_transform[:3, 2], dim=0)
-        if float(torch.dot(vp_fwd, cam_fwd)) < min_angle:
-            continue
+    return nearby_map
 
-        candidates.append((dist, cam))
-
-    candidates.sort(key=lambda x: x[0])
-    return [cam for _, cam in candidates[:max_cams]]
-
-
-
-def get_depth(vp: Camera, gaussians: GaussianModel, pipe: PipelineParams, bg_color: torch.Tensor) -> torch.Tensor:
-    out = render(vp, gaussians, pipe, bg_color)
-    inv_depth: torch.Tensor = out["depth"] # (1, H, W)
-    depth_map = torch.where(inv_depth > 1e-6, 1.0 / inv_depth.clamp(min=1e-6), torch.zeros_like(inv_depth))
-    return depth_map
 
 
 # for taking multiple Camera types rather than a dict
-def reproject_views(cam_src: Camera, cams_tgt: list[Camera], depth_src: torch.Tensor, depths_tgt: torch.Tensor, albedos_tgt: torch.Tensor, occ_thresh: float = 0.05, edge_thresh: float = 0.05) -> tuple[torch.Tensor, torch.Tensor]:
+def reproject_views(cam_src: Camera, cams_tgt: list[Camera], depth_src: torch.Tensor, depths_tgt: torch.Tensor, albedos_tgt: torch.Tensor, occ_thresh: float = 0.05, edge_thresh: float = 0.05, uv_grid: tuple[torch.Tensor, torch.Tensor] | None = None) -> tuple[torch.Tensor, torch.Tensor]:
     # BACKWARD warp target albedo into source camera pov where center is 0.5 because colmap does 0-1
     # need to be in the right shape
     if depth_src.ndim == 3:
@@ -113,8 +132,10 @@ def reproject_views(cam_src: Camera, cams_tgt: list[Camera], depth_src: torch.Te
 
     # back project source pixel centers (+0.5) to camera coords in 3d world
     # swapped horizontal and vertical
-    v, u = torch.meshgrid(torch.arange(h, device=device, dtype=dtype) + 0.5, torch.arange(w, device=device, dtype=dtype) + 0.5, indexing="ij")
-
+    if uv_grid is None:
+        v, u = torch.meshgrid(torch.arange(h, device=device, dtype=dtype) + 0.5, torch.arange(w, device=device, dtype=dtype) + 0.5, indexing="ij")
+    else:
+        v, u = uv_grid
     # pixel centers for every pixel in view
     # shift center
     u_cent = u - cx_s
@@ -217,8 +238,9 @@ def get_conf_map(vp_albedo: torch.Tensor, warped_views: torch.Tensor, masks: tor
 
     # lpips
     warped_temp = torch.where(masks_b.unsqueeze(1), warped_f, vp_large)
-    lpips_map = _LPIPS_FN(warped_temp, vp_large, normalize=True).squeeze(1)
-
+    with torch.amp.autocast("cuda", enabled=device.type == "cuda", dtype=torch.float16):
+        lpips_map = _LPIPS_FN(warped_temp, vp_large, normalize=True).squeeze(1).float()
+    
     # error to conf 
     conf_mae = torch.exp(-a_mae * mae)
     conf_lpips = torch.exp(-a_lpips * lpips_map)
@@ -233,3 +255,12 @@ def get_conf_map(vp_albedo: torch.Tensor, warped_views: torch.Tensor, masks: tor
     return conf_map
 
 
+@torch.no_grad() 
+def get_cached_confidence_map(vp: Camera, scene: Scene, albedo_gaussians: GaussianModel, pipe: PipelineParams, background: torch.Tensor, clamp_albedo: bool = False, iteration: int = 1500, refresh_interval: int = 200) -> torch.Tensor:
+    global _CONF_CACHE, _CACHE_KEY 
+    bucket = max(0, iteration - 1500) // refresh_interval
+    key = (id(scene), id(albedo_gaussians), bucket)
+    if _CACHE_KEY != key or vp.image_name not in _CONF_CACHE:
+        _CONF_CACHE = generate_confidence_maps(scene, albedo_gaussians, pipe, background, clamp_albedo=clamp_albedo)
+        _CACHE_KEY = key
+    return _CONF_CACHE[vp.image_name]
