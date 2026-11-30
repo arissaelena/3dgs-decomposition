@@ -279,7 +279,7 @@ def training_loop(scene : Scene, iterations : int, dataset : ModelParams, opt : 
         gaussians_list[active_id].update_learning_rate(iteration)
         bg = torch.rand((3), device="cuda")
 
-        if gaussian_average and (target_albedo is None or target_albedo.shape[0] != albedo_gaussians.get_xyz.shape[0] or iteration % 100 == 0):
+        if gaussian_average and (target_albedo is None or target_albedo.shape[0] != albedo_gaussians.get_xyz.shape[0] or iteration % 100 == 0) and iteration >= 1500:
             with torch.no_grad():
                 target_albedo = compute_gaussian_albedo_targets(albedo_gaussians, scene.getTrainCameras(), pipe)
 
