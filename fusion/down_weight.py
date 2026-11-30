@@ -76,8 +76,6 @@ def generate_confidence_maps(scene: Scene, albedo_gaussians: GaussianModel, pipe
 
     # clear space
     del depth_cache, albedo_cache, uv_cache
-    if _DEVICE.type == "cuda":
-        torch.cuda.empty_cache()
 
     return conf_maps
 
