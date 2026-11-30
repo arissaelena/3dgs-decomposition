@@ -21,7 +21,8 @@ def run_baseline_train(
         iterations: int=10_000,
         use_color_correction: bool=False,
         use_down_weight: bool=False,
-        use_gaussian_average: bool=False
+        use_gaussian_average: bool=False,
+        warmup: int=1500
 ):
     args = [sys.executable, os.path.join(repo_root, 'splat/train_baseline_copy.py'), '-s', source_path, '-m', output_dir, '-a', albedos_path, '--depths', depth_paths, '--images', images_folder, '--albedo_iterations', str(iterations), '--shading_iterations', str(iterations), '--residual_iterations', str(iterations)]
     if use_color_correction:
@@ -30,6 +31,9 @@ def run_baseline_train(
         args.append('--use_down_weight')
     if use_gaussian_average:
         args.append('--use_gaussian_average')
+    if warmup:
+        args.append('--iter_warmup')
+        args.append(f'{warmup}')
     if eval:
         args.append('--eval')
     subprocess.run(args, check=True)
