@@ -36,7 +36,10 @@ from utils.image_utils import psnr, linear_to_inverse
 from argparse import ArgumentParser, Namespace
 from arguments import ModelParams, PipelineParams, OptimizationParams
 from gaussian_viewer import GaussianViewer
+
+# EXTENSION 3
 from fusion.gaussian_average import compute_gaussian_albedo_targets
+# from fusion.gaussian_average_with_mlp import compute_gaussian_albedo_targets
 
 from scene import Camera
 from enum import Enum
@@ -118,7 +121,7 @@ def init_residual(albedo_gaussians : GaussianModel, shading_gaussians : Gaussian
     return residual_gaussians
 
 
-def albedo_loss(albedo_gaussians : GaussianModel, viewpoint : Camera, depth_weight : float, pipe : PipelineParams, background : torch.Tensor, lambda_dssim : float, clamp_albedo : bool = True, use_weight_map: bool = False, gaussian_average=False, target_albedo=None, scene: Scene | None = None, iteration: int = 0):
+def albedo_loss(albedo_gaussians : GaussianModel, viewpoint : Camera, depth_weight : float, pipe : PipelineParams, background : torch.Tensor, lambda_dssim : float, clamp_albedo : bool = True, use_weight_map: bool = False, gaussian_average=False, target_albedo=None, scene: Scene | None = None, iteration: int = 0, warmup: int = 1500):
     render_pkg = render(viewpoint, albedo_gaussians, pipe, background)
     image, viewspace_point_tensor, visibility_filter, radii = render_pkg["render"], render_pkg["viewspace_points"], render_pkg["visibility_filter"], render_pkg["radii"]
 
@@ -129,7 +132,7 @@ def albedo_loss(albedo_gaussians : GaussianModel, viewpoint : Camera, depth_weig
     # for extension 2, if we warp predicted albedos via depth and calculate a confidence weight map based on 
     # when pixels disagree, we can use the weight map to down weight pixels where the views disagree
 
-    if use_weight_map and scene and iteration >= 1500:
+    if use_weight_map and scene and iteration >= warmup:
         weight_map = e2.get_cached_confidence_map(viewpoint, scene, albedo_gaussians, pipe, background, clamp_albedo=clamp_albedo, iteration=iteration)
         Ll1 = (torch.abs(image - gt_image) * weight_map).mean()
     elif use_weight_map and not scene:
@@ -241,7 +244,7 @@ def residual_loss(albedo_gaussians : GaussianModel, shading_gaussians : Gaussian
 
     return loss, Ll1, Ll1depth, viewspace_point_tensor, visibility_filter, radii
 
-def training_loop(scene : Scene, iterations : int, dataset : ModelParams, opt : OptimizationParams, pipe : PipelineParams, testing_iterations: list[int], saving_iterations : list[int], gaussians_list : list[GaussianModel], tb_writer = None, gaussian_average : bool = False, down_weight: bool = False):
+def training_loop(scene : Scene, iterations : int, dataset : ModelParams, opt : OptimizationParams, pipe : PipelineParams, testing_iterations: list[int], saving_iterations : list[int], gaussians_list : list[GaussianModel], tb_writer = None, gaussian_average : bool = False, down_weight: bool = False, warmup: int = 1500):
 
     first_iter = 0
     progress_bar = tqdm(range(first_iter, iterations), desc="Training progress")
@@ -279,7 +282,7 @@ def training_loop(scene : Scene, iterations : int, dataset : ModelParams, opt : 
         gaussians_list[active_id].update_learning_rate(iteration)
         bg = torch.rand((3), device="cuda")
 
-        if gaussian_average and (target_albedo is None or target_albedo.shape[0] != albedo_gaussians.get_xyz.shape[0] or iteration % 100 == 0) and iteration >= 1500:
+        if gaussian_average and (target_albedo is None or target_albedo.shape[0] != albedo_gaussians.get_xyz.shape[0] or iteration % 100 == 0) and iteration >= warmup:
             with torch.no_grad():
                 target_albedo = compute_gaussian_albedo_targets(albedo_gaussians, scene.getTrainCameras(), pipe)
 
@@ -290,7 +293,7 @@ def training_loop(scene : Scene, iterations : int, dataset : ModelParams, opt : 
             lambda_col = 0.3 if iteration < 3000 else 0.1
             loss, Ll1, depth_loss, viewspace_point_tensor, visibility_filter, radii = shading_loss(albedo_gaussians, shading_gaussians, viewpoint_cam, depth_l1_weight(iteration), pipe, bg, opt.lambda_dssim, lambda_col)
         else:
-            loss, Ll1, depth_loss, viewspace_point_tensor, visibility_filter, radii = albedo_loss(albedo_gaussians, viewpoint_cam, depth_l1_weight(iteration), pipe, bg, opt.lambda_dssim, clamp_albedo=dataset.clamp_albedo, gaussian_average=gaussian_average, target_albedo=target_albedo, use_weight_map=down_weight, scene=scene if down_weight else None, iteration=iteration)
+            loss, Ll1, depth_loss, viewspace_point_tensor, visibility_filter, radii = albedo_loss(albedo_gaussians, viewpoint_cam, depth_l1_weight(iteration), pipe, bg, opt.lambda_dssim, clamp_albedo=dataset.clamp_albedo, gaussian_average=gaussian_average, target_albedo=target_albedo, use_weight_map=down_weight, scene=scene if down_weight else None, iteration=iteration, warmup=warmup)
 
         loss.backward()
 
@@ -360,7 +363,7 @@ def training_loop(scene : Scene, iterations : int, dataset : ModelParams, opt : 
                 gaussians_list[active_id].optimizer.zero_grad(set_to_none = True)
 
 
-def training(dataset : ModelParams, opt : OptimizationParams, pipe : PipelineParams, testing_iterations: list[int], saving_iterations : list[int], enable_viewer : bool = False, out_folder : str = None, albedo_checkpoint : str = "", colour_correction : bool = False, down_weight : bool = False, gaussian_average : bool = False):
+def training(dataset : ModelParams, opt : OptimizationParams, pipe : PipelineParams, testing_iterations: list[int], saving_iterations : list[int], enable_viewer : bool = False, out_folder : str = None, albedo_checkpoint : str = "", colour_correction : bool = False, down_weight : bool = False, gaussian_average : bool = False, warmup : int = 1500):
     tb_writer = prepare_output_and_logger(dataset)
 
     albedo_gaussians = GaussianModel(0)
@@ -381,7 +384,7 @@ def training(dataset : ModelParams, opt : OptimizationParams, pipe : PipelinePar
         viewer_thd = Thread(target=viewer.run, daemon=True)
         viewer_thd.start()
     
-    training_loop(scene, opt.albedo_iterations, dataset, opt, pipe, testing_iterations, saving_iterations, gaussians_list=[albedo_gaussians], tb_writer=tb_writer, gaussian_average=gaussian_average, down_weight=down_weight)
+    training_loop(scene, opt.albedo_iterations, dataset, opt, pipe, testing_iterations, saving_iterations, gaussians_list=[albedo_gaussians], tb_writer=tb_writer, gaussian_average=gaussian_average, down_weight=down_weight, warmup=warmup)
     albedo_gaussians.freeze_params()
     albedo_gaussians.optimizer = None
 
@@ -523,6 +526,7 @@ if __name__ == "__main__":
     # enable extensions
     parser.add_argument("--use_color_correction", action="store_true")
     parser.add_argument("--use_down_weight", action="store_true")
+    parser.add_argument("--iter_warmup", type=int, default=1500)
     parser.add_argument("--use_gaussian_average", action="store_true")
     # may need to add other hyperparameters if needed for any extensions
     args = parser.parse_args(sys.argv[1:])
@@ -534,7 +538,7 @@ if __name__ == "__main__":
     safe_state(args.quiet)
 
     torch.autograd.set_detect_anomaly(args.detect_anomaly)
-    training(lp.extract(args), op.extract(args), pp.extract(args), args.test_iterations, args.save_iterations, args.enable_viewer, out_folder = args.out_folder, albedo_checkpoint = args.albedo_checkpoint, colour_correction=args.use_color_correction, down_weight=args.use_down_weight, gaussian_average=args.use_gaussian_average)
+    training(lp.extract(args), op.extract(args), pp.extract(args), args.test_iterations, args.save_iterations, args.enable_viewer, out_folder = args.out_folder, albedo_checkpoint = args.albedo_checkpoint, colour_correction=args.use_color_correction, down_weight=args.use_down_weight, gaussian_average=args.use_gaussian_average, warmup=args.iter_warmup)
 
     # All done
     print("\nTraining complete.")
