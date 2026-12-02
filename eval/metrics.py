@@ -15,7 +15,7 @@ psnr_loss_fn = torchmetrics.image.PeakSignalNoiseRatio(data_range=1).to(device)
 lpips_loss_fn = lpips.LPIPS(net='vgg').to(device).eval()
 ssim_loss_fn = torchmetrics.image.StructuralSimilarityIndexMeasure(data_range=1).to(device)
 
-def predictor_evaluation_from_data(albedo_gt_hdf5_paths: list[str], predicted_albedo_paths: list[str], save_dir: str):
+def predictor_evaluation_from_data(albedo_gt_hdf5_paths: list[str], predicted_albedo_paths: list[str], save_dir: str, linear: bool = False):
     os.makedirs(os.path.join(save_dir, 'gt'), exist_ok=True)
     os.makedirs(os.path.join(save_dir, 'predicted'), exist_ok=True)
 
@@ -51,6 +51,8 @@ def predictor_evaluation_from_data(albedo_gt_hdf5_paths: list[str], predicted_al
             if pred.shape[:2] != gt.shape[:2]: 
                 pred = cv2.resize(pred, (gt.shape[1], gt.shape[0]))
             pred = np.clip(pred, 0.0, 1.0)
+            if linear:
+                pred = pred ** (1.0 / 2.2)
             pred = cv2.cvtColor((pred * 255.0).round().astype(np.uint8), cv2.COLOR_RGB2BGR)
             cv2.imwrite(pred_out, pred)
 

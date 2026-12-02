@@ -8,6 +8,9 @@ from pathlib import Path
 
 repo_root = Path(__file__).resolve().parent.parent
 intr_decomp_path = repo_root / "intr_decomp_3dgs"
+splat = repo_root / "splat"
+if str(splat) not in sys.path:
+    sys.path.insert(0, str(splat))
 if str(intr_decomp_path) not in sys.path:
     sys.path.insert(0, str(intr_decomp_path))
 
@@ -40,6 +43,20 @@ def run_baseline_train(
 
 def render_test_views(source_path: str, output_dir: str, iterations: int=10_000):
     args = [sys.executable, os.path.join(intr_decomp_path, 'evaluate.py'), '-s', source_path, '-m', output_dir, '--iteration', str(iterations)]
+    subprocess.run(args, check=True)
+
+def render_albedo_tests(source_path: str, output_dir: str, hypersim_dir: str=None, iterations: int=10_000, albedo_only: bool=True, align_scale: bool=True, mv_metrics: bool=True, mv_step: int=1):
+    args = [sys.executable, os.path.join(splat, 'evaluate_albedo.py'), '-s', source_path, '-m', output_dir, '--iteration', str(iterations)]
+    if albedo_only:
+        args.append('--albedo_only')
+    if hypersim_dir:
+        args.append('--hypersim_gt_dir')
+        args.append(hypersim_dir)
+    if align_scale:
+        args.append('--align_scale')
+    if mv_metrics:
+        args.append('--mv_metrics')
+        args.extend(['--mv_step', str(mv_step)])
     subprocess.run(args, check=True)
 
 def align_depth_scale(scene_dir: str, depths_dir: str):
