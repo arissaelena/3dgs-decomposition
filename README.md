@@ -38,6 +38,7 @@ Our repository is structured as follows:
 │   ├── fit_baseline_gsplat.ipynb    # fitting albedo, shading and residual sets with gsplat
 │   ├── fit_baseline.py              # wrapper for using baseline training and evaluation pipeline
 │   └── train_baseline_copy.py       # baseline training scripts augmented with extensions
+├── full_demo.ipynb                  # demo notebook
 ├── predictors.ipynb                 # notebook for getting the albedo and depth predictions
 ├── prepare_hypersim_data.ipynb      # notebook for converting the hypersim dataset into colmap
 ├── recolour_demo.ipynb              # notebook for creating recolouring demo
@@ -49,14 +50,6 @@ Our repository is structured as follows:
 
 ## Datasets and Pipeline
 
-// remember to add explanation of how to clone and use our notebooks in colab
-// add notebook for downloading and formatting data on drive
+The `full_demo.ipynb` notebook can be ran to correctly clone this repository, then its cells can be ran in order to run the dataset download script to download the Hypersim and Mip-NeRF 360 scenes used by our report, perform the appropriate data preparation, run any of our albedo predictor and depth anything V2 helpers. We included instructions in the notebook on what to change to use different scenes, predictors, and results directories, and by default the pipeline would run on the `ai_001_001` Hypersim scene using the Colorful IID predictor and just the baseline (though the extensions can be easily enabled).
 
-// add description of the stages in our pipeline //
-1. Fetch data and run albedo predictors
-
-## Evaluation
-
-// explain the files in eval/ and any notebooks that produce evaluation stats
-
-## Training
+Once the demo notebook is run, our other notebooks can be tested, as the notebook clones all the required directories into Google Drive, to which our `reprojection_metrics.ipynb` and `recolour_demo.ipynb` connect by default, and can be used to generate our other quality metrics (cross-view predictor quality, and the demonstration showing shadows and residual effects stay in place when changing the color of the albedo Gaussians).
