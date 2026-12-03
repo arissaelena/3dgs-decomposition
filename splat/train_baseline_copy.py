@@ -64,36 +64,10 @@ class Layer(Enum):
 # EXTENSION 1: per-view colour correction
 import torch.nn as nn
 
+import fusion.colour_correction as e1 
 
-class ViewColorCorrection(nn.Module):
+from fusion.colour_correction import ViewColorCorrection
 
-    def __init__(self, view_names, mode: str = "affine", lr: float = 1e-3, device: str = "cuda"):
-        super().__init__()
-        assert mode in ("affine", "gain"), f"unknown mode {mode!r}"
-        self.mode = mode
-        self.index = {name: i for i, name in enumerate(view_names)}
-        n = len(self.index)
-        shape = (n, 3, 3) if mode == "affine" else (n, 3)
-        self.delta = nn.Parameter(torch.zeros(shape, device=device))   # deviation from identity
-        self.bias = nn.Parameter(torch.zeros((n, 3), device=device))
-        self.optimizer = torch.optim.Adam(self.parameters(), lr=lr)
-
-    def forward(self, image: torch.Tensor, name: str) -> torch.Tensor:
-        """image: (3, H, W) -> corrected (3, H, W)."""
-        i = self.index.get(name)
-        if i is None:
-            return image
-        b = self.bias[i][:, None, None]
-        if self.mode == "affine":
-            A = torch.eye(3, device=image.device) + self.delta[i]
-            return torch.einsum("cd,dhw->chw", A, image) + b
-        return image * torch.exp(self.delta[i])[:, None, None] + b
-
-    def regularization(self, name: str) -> torch.Tensor:
-        i = self.index.get(name)
-        if i is None:
-            return torch.zeros((), device=self.bias.device)
-        return self.delta[i].pow(2).mean() + self.bias[i].pow(2).mean()
 
 def init_residual(albedo_gaussians : GaussianModel, shading_gaussians : GaussianModel, scene : Scene, pipe : PipelineParams) -> GaussianModel:
     residual_xyz_cpu = []
