@@ -35,7 +35,7 @@ Our repository is structured as follows:
 │   └── marigold.py                  # marigold (paper [6])
 ├── splat/                           # 3-layer gsplat / 3DGS model
 │   ├── evaluate_albedo.py           # baseline evaluation scripts modified for albedo layer
-│   ├── fit_baseline_gsplat.py    # fitting albedo, shading and residual sets with gsplat
+│   ├── fit_baseline_gsplat.py       # fitting albedo, shading and residual sets with gsplat
 │   ├── fit_baseline.py              # wrapper for using baseline training and evaluation pipeline
 │   └── train_baseline_copy.py       # baseline training scripts augmented with extensions
 ├── full_demo.ipynb                  # demo notebook
